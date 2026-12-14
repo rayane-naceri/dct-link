@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import {
   Home as HomeIcon,
   Sliders,
@@ -96,7 +96,6 @@ const ZIGZAG_ORDER = [
   [36, 37, 49, 50, 58, 59, 63, 64],
 ];
 
-// Orthonormal 8x8 DCT-II, level shift, quantization, IDCT helpers
 const alpha = (n) => (n === 0 ? 1 / Math.sqrt(2) : 1);
 const dct8x8 = (block) =>
   Array.from({ length: 8 }, (_, u) =>
@@ -113,11 +112,13 @@ const dct8x8 = (block) =>
     }),
   );
 const jpegQuantTable = (quality) => {
-  const scale = quality < 50 ? 5000 / quality : 200 - 2 * quality;
+  const q = Math.max(1, Math.min(100, quality));
+  if (q >= 100) {
+    return BASE_QUANT_MATRIX.map((row) => row.map(() => 1));
+  }
+  const scale = Math.max(10, q < 50 ? 5000 / q : 200 - 2 * q);
   return BASE_QUANT_MATRIX.map((row) =>
-    row.map((value) =>
-      Math.max(1, Math.min(255, Math.floor((value * scale + 50) / 100))),
-    ),
+    row.map((value) => Math.max(1, Math.floor((value * scale + 50) / 100))),
   );
 };
 const inverseDct8x8 = (coeffs) =>
@@ -150,16 +151,14 @@ export default function App() {
   const [activeTab, setActiveTab] = useState("home");
   const [videoMissing, setVideoMissing] = useState(false);
 
-  // 02. Compression Studio States (Images + Video & Audio via ROM v2)
   const [studioFile, setStudioFile] = useState(null);
-  const [studioQuality, setStudioQuality] = useState(40);
+  const [studioQuality, setStudioQuality] = useState(75);
   const [studioLoading, setStudioLoading] = useState(false);
   const [studioResult, setStudioResult] = useState(null);
   const [studioError, setStudioError] = useState("");
   const [sliderPos, setSliderPos] = useState(50);
 
-  // 03. DCT Laboratory States
-  const [labQuality, setLabQuality] = useState(45);
+  const [labQuality, setLabQuality] = useState(75);
   const [selectedPreset, setSelectedPreset] = useState("texture");
   const [labImagePixels, setLabImagePixels] = useState(null);
   const [labImageMeta, setLabImageMeta] = useState(null);
@@ -167,6 +166,7 @@ export default function App() {
   const [labImageError, setLabImageError] = useState("");
   const [labBlockX, setLabBlockX] = useState(0);
   const [labBlockY, setLabBlockY] = useState(0);
+  const [labActiveStep, setLabActiveStep] = useState(0);
 
   const handleLabImageUpload = async (file) => {
     if (!file) return;
@@ -177,9 +177,11 @@ export default function App() {
     try {
       setLabImageError("");
       const bitmap = await createImageBitmap(file);
-      const scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
-      const width = Math.max(8, Math.round(bitmap.width * scale));
-      const height = Math.max(8, Math.round(bitmap.height * scale));
+      const originalWidth = bitmap.width;
+      const originalHeight = bitmap.height;
+      const scale = Math.min(1, 1200 / Math.max(originalWidth, originalHeight));
+      const width = Math.max(8, Math.round(originalWidth * scale));
+      const height = Math.max(8, Math.round(originalHeight * scale));
       const canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
@@ -206,12 +208,13 @@ export default function App() {
         name: file.name,
         width,
         height,
-        originalWidth: bitmap.width,
-        originalHeight: bitmap.height,
+        originalWidth,
+        originalHeight,
       });
       setLabImagePreview(canvas.toDataURL("image/jpeg", 0.88));
       setLabBlockX(Math.floor((width - 8) / 2));
       setLabBlockY(Math.floor((height - 8) / 2));
+      setLabActiveStep(0);
     } catch (error) {
       setLabImageError(
         `Impossible de lire cette image : ${error.message || "format non pris en charge"}`,
@@ -228,7 +231,6 @@ export default function App() {
     setLabBlockY(0);
   };
 
-  // 04. How It Works States
   const [activeWorkStep, setActiveWorkStep] = useState(0);
 
   const navItems = [
@@ -266,7 +268,7 @@ export default function App() {
     } catch (err) {
       setStudioError(
         err.message === "Failed to fetch"
-          ? "Erreur : Vérifiez que api_bridge.py est démarré sur le port 8000."
+          ? "Erreur réseau : le serveur Render peut être en veille (patientez 30-60s) ou vérifiez votre connexion."
           : err.message,
       );
     } finally {
@@ -274,7 +276,6 @@ export default function App() {
     }
   };
 
-  // Calculations for 03. DCT Laboratory
   const currentBlock =
     labImagePixels && labImageMeta
       ? Array.from({ length: 8 }, (_, row) =>
@@ -287,26 +288,110 @@ export default function App() {
           ),
         )
       : BLOCK_PRESETS[selectedPreset].data;
-  const dctRawMatrix = dct8x8(currentBlock);
-  const quantTable = jpegQuantTable(labQuality);
-  const quantizedMatrix = dctRawMatrix.map((row, r) =>
-    row.map((coeff, c) => Math.round(coeff / quantTable[r][c])),
+
+  const centeredBlock = useMemo(
+    () => currentBlock.map((row) => row.map((v) => v - 128)),
+    [currentBlock],
   );
-  const dequantizedMatrix = quantizedMatrix.map((row, r) =>
-    row.map((coeff, c) => coeff * quantTable[r][c]),
+  const dctRawMatrix = useMemo(() => dct8x8(currentBlock), [currentBlock]);
+  const quantTable = useMemo(() => jpegQuantTable(labQuality), [labQuality]);
+  const quantizedMatrix = useMemo(
+    () =>
+      dctRawMatrix.map((row, r) =>
+        row.map((coeff, c) => Math.round(coeff / quantTable[r][c])),
+      ),
+    [dctRawMatrix, quantTable],
   );
-  const reconstructedBlock = inverseDct8x8(dequantizedMatrix);
-  const zigzagValues = matrixToZigzag(quantizedMatrix);
-  const zeroCount = quantizedMatrix.flat().filter((v) => v === 0).length;
-  const mse =
-    currentBlock
-      .flat()
-      .reduce(
-        (sum, value, i) =>
-          sum + Math.pow(value - reconstructedBlock.flat()[i], 2),
-        0,
-      ) / 64;
+  const dequantizedMatrix = useMemo(
+    () =>
+      quantizedMatrix.map((row, r) =>
+        row.map((coeff, c) => coeff * quantTable[r][c]),
+      ),
+    [quantizedMatrix, quantTable],
+  );
+  const reconstructedBlock = useMemo(
+    () => inverseDct8x8(dequantizedMatrix),
+    [dequantizedMatrix],
+  );
+  const zigzagValues = useMemo(
+    () => matrixToZigzag(quantizedMatrix),
+    [quantizedMatrix],
+  );
+  const zeroCount = useMemo(
+    () => quantizedMatrix.flat().filter((v) => v === 0).length,
+    [quantizedMatrix],
+  );
+
+  const mse = useMemo(
+    () =>
+      currentBlock
+        .flat()
+        .reduce(
+          (sum, value, i) =>
+            sum + Math.pow(value - reconstructedBlock.flat()[i], 2),
+          0,
+        ) / 64,
+    [currentBlock, reconstructedBlock],
+  );
   const psnr = mse === 0 ? Infinity : 10 * Math.log10((255 * 255) / mse);
+
+  const rlePairs = useMemo(() => {
+    const pairs = [];
+    let run = 0;
+    for (let i = 0; i < zigzagValues.length; i++) {
+      if (zigzagValues[i] === 0) run++;
+      else {
+        pairs.push({ run, value: zigzagValues[i], pos: i });
+        run = 0;
+      }
+    }
+    return pairs;
+  }, [zigzagValues]);
+
+  const labSteps = useMemo(
+    () => [
+      {
+        key: "center",
+        title: "1. Centrage des pixels",
+        formula: "f'(x,y) = f(x,y) − 128",
+        explanation:
+          "La DCT est plus efficace autour de zéro. On soustrait 128 pour centrer la plage [0..255] sur [−128..127].",
+        matrix: centeredBlock,
+        kind: "centered",
+      },
+      {
+        key: "dct",
+        title: "2. Transformation DCT 2D",
+        formula:
+          "F(u,v) = ¼ C(u)C(v) Σₓ Σᵧ f'(x,y) cos((2x+1)uπ/16) cos((2y+1)vπ/16)",
+        explanation:
+          "La DCT concentre l'énergie dans les basses fréquences (coin supérieur gauche). C(0)=1/√2, C(k)=1 pour k>0.",
+        matrix: dctRawMatrix,
+        kind: "dct",
+      },
+      {
+        key: "quant",
+        title: "3. Quantification",
+        formula: "Q(u,v) = round( F(u,v) / Table_Q(u,v) )",
+        explanation:
+          "On divise chaque coefficient par une valeur du tableau de quantification. Plus la qualité est basse, plus la table est grande, plus de coefficients deviennent nuls (compression forte).",
+        matrix: quantizedMatrix,
+        kind: "quant",
+      },
+      {
+        key: "idct",
+        title: "4. Reconstruction IDCT",
+        formula: "f_rec(x,y) = ¼ Σᵤ Σᵥ C(u)C(v) F_Q(u,v) cos(...) + 128",
+        explanation:
+          "Après déquantification (F_Q = Q × Table_Q), la DCT inverse reconstruit les pixels. L'erreur visible correspond aux coefficients supprimés à l'étape 3.",
+        matrix: reconstructedBlock,
+        kind: "recon",
+      },
+    ],
+    [centeredBlock, dctRawMatrix, quantizedMatrix, reconstructedBlock],
+  );
+
+  const currentLabStep = labSteps[labActiveStep];
 
   const workflowSteps = [
     {
@@ -389,14 +474,10 @@ export default function App() {
         *, *::before, *::after { box-sizing: border-box; }
         body { overflow-x: hidden; }
         img, video, canvas { max-width: 100%; }
-        @media (max-width: 900px) {
-          .dct-responsive-grid, .dct-pipeline-grid { grid-template-columns: 1fr 1fr !important; }
-        }
-        @media (max-width: 680px) {
-          .dct-responsive-grid, .dct-pipeline-grid { grid-template-columns: 1fr !important; }
-          .dct-footer { flex-direction: column; align-items: flex-start !important; }
-        }
+        @media (max-width: 900px) { .dct-responsive-grid, .dct-pipeline-grid { grid-template-columns: 1fr 1fr !important; } }
+        @media (max-width: 680px) { .dct-responsive-grid, .dct-pipeline-grid { grid-template-columns: 1fr !important; } .dct-footer { flex-direction: column; align-items: flex-start !important; } }
       `}</style>
+
       <nav style={styles.navbar}>
         <div style={styles.navTopRow}>
           <div style={styles.brand} onClick={() => setActiveTab("home")}>
@@ -421,7 +502,6 @@ export default function App() {
             <ArrowRight size={14} />
           </button>
         </div>
-
         <div style={styles.navLinks}>
           {navItems.map((item, index) => {
             const Icon = item.icon;
@@ -459,7 +539,6 @@ export default function App() {
         </div>
       </nav>
 
-      {/* ==================== 01. HOME ==================== */}
       {activeTab === "home" && (
         <main style={styles.container}>
           <div style={styles.heroGrid}>
@@ -470,19 +549,16 @@ export default function App() {
                   Next-Gen Native Image, Video & Audio Codec (.ROM v2)
                 </span>
               </div>
-
               <h1 style={styles.heroTitle}>
                 La nouvelle ère de la compression native par{" "}
                 <span style={styles.gradientText}>Algorithme .ROM v2</span>
               </h1>
-
               <p style={styles.heroDesc}>
                 Une plateforme interactive dotée de son propre moteur de
                 compression et décompression pour images, vidéos et audio :
                 YCrCb 4:2:0, DCT 8×8, prédiction temporelle Inter-Trames, MDCT
                 audio et codage entropique RLE dans un fichier .ROM unique.
               </p>
-
               <div style={styles.heroButtons}>
                 <button
                   onClick={() => setActiveTab("studio")}
@@ -499,14 +575,12 @@ export default function App() {
                   <span>Explorer le Laboratoire DCT</span>
                 </button>
               </div>
-
               <div style={styles.authorsBox}>
                 Préparé par <strong>Naceri Rayane</strong> &{" "}
                 <strong>Nekrouf Oumaria</strong> — Faculté M.I.T | Spécialité :
                 Télécommunications Avancées
               </div>
             </div>
-
             <div style={styles.videoFrameWrapper}>
               <div style={styles.videoHeader}>
                 <div style={styles.dots}>
@@ -518,7 +592,6 @@ export default function App() {
                   ● LIVE PREVIEW — MOTEUR .ROM v2
                 </span>
               </div>
-
               <div style={styles.videoContainer}>
                 {!videoMissing ? (
                   <video
@@ -585,7 +658,6 @@ export default function App() {
                 la redondance entre trames.
               </p>
             </div>
-
             <div style={styles.featureCard}>
               <div style={styles.featureIconBox}>
                 <ShieldCheck size={22} color="#38bdf8" />
@@ -598,7 +670,6 @@ export default function App() {
                 .ROM avec vérification systématique par PSNR, SSIM et Audio SNR.
               </p>
             </div>
-
             <div style={styles.featureCard}>
               <div style={styles.featureIconBox}>
                 <Cpu size={22} color="#38bdf8" />
@@ -744,7 +815,6 @@ export default function App() {
         </main>
       )}
 
-      {/* ==================== 02. COMPRESSION STUDIO (IMAGES + VIDEO & AUDIO) ==================== */}
       {activeTab === "studio" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
@@ -811,7 +881,7 @@ export default function App() {
                 <input
                   type="range"
                   min="10"
-                  max="90"
+                  max="100"
                   value={studioQuality}
                   onChange={(e) => setStudioQuality(Number(e.target.value))}
                   style={{
@@ -820,6 +890,18 @@ export default function App() {
                     cursor: "pointer",
                   }}
                 />
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    color: "#64748b",
+                    fontSize: ".7rem",
+                    marginTop: "4px",
+                  }}
+                >
+                  <span>Compression forte</span>
+                  <span>Qualité maximale (100 = sans perte DCT)</span>
+                </div>
               </div>
 
               <button
@@ -895,7 +977,6 @@ export default function App() {
                     >
                       Décodée depuis .ROM
                     </span>
-
                     <div
                       style={{
                         ...styles.sliderOverlay,
@@ -917,7 +998,6 @@ export default function App() {
                         Originale ({studioResult.original_kb} KB)
                       </span>
                     </div>
-
                     <div
                       style={{ ...styles.sliderLine, left: `${sliderPos}%` }}
                     >
@@ -925,7 +1005,6 @@ export default function App() {
                         <MoveHorizontal size={16} color="#fff" />
                       </div>
                     </div>
-
                     <input
                       type="range"
                       min="0"
@@ -935,7 +1014,6 @@ export default function App() {
                       style={styles.rangeOverlay}
                     />
                   </div>
-
                   <div style={styles.studioMetricsGrid}>
                     <div style={styles.studioMetricBox}>
                       <span style={styles.metricTitle}>Réduction du poids</span>
@@ -947,7 +1025,6 @@ export default function App() {
                         {studioResult.rom_kb ?? studioResult.compressed_kb} KB
                       </span>
                     </div>
-
                     <div style={styles.studioMetricBox}>
                       <span style={styles.metricTitle}>
                         Fidélité (PSNR / SSIM)
@@ -959,7 +1036,6 @@ export default function App() {
                         SSIM : {studioResult.metrics.ssim}
                       </span>
                     </div>
-
                     <div style={styles.studioMetricBox}>
                       <span style={styles.metricTitle}>
                         Taux de Compression
@@ -1005,7 +1081,6 @@ export default function App() {
                         style={styles.netPreview}
                       />
                     </div>
-
                     <div style={styles.compCard}>
                       <div
                         style={{
@@ -1032,7 +1107,6 @@ export default function App() {
                       />
                     </div>
                   </div>
-
                   <div style={styles.studioMetricsGrid}>
                     <div style={styles.studioMetricBox}>
                       <span style={styles.metricTitle}>
@@ -1185,7 +1259,6 @@ export default function App() {
         </main>
       )}
 
-      {/* ==================== 03. DCT LABORATORY ==================== */}
       {activeTab === "lab" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
@@ -1386,6 +1459,7 @@ export default function App() {
                 </p>
               )}
             </div>
+
             <div
               style={{
                 display: "flex",
@@ -1434,7 +1508,7 @@ export default function App() {
                 <input
                   type="range"
                   min="10"
-                  max="95"
+                  max="100"
                   value={labQuality}
                   onChange={(e) => setLabQuality(Number(e.target.value))}
                   style={{
@@ -1452,7 +1526,34 @@ export default function App() {
                   }}
                 >
                   <span>Compression forte</span>
-                  <span>Qualité élevée</span>
+                  <span>Qualité élevée (100 = sans perte)</span>
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    gap: "6px",
+                    marginTop: "8px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  {[25, 50, 75, 95, 100].map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => setLabQuality(q)}
+                      style={{
+                        ...styles.presetBtn,
+                        padding: "4px 10px",
+                        fontSize: ".72rem",
+                        backgroundColor:
+                          labQuality === q ? "#0645e8" : "#091020",
+                        borderColor: labQuality === q ? "#38bdf8" : "#334155",
+                        color: labQuality === q ? "#fff" : "#94a3b8",
+                      }}
+                    >
+                      {q}%
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
@@ -1522,153 +1623,199 @@ export default function App() {
               ))}
             </div>
 
+            {/* Onglets pédagogiques */}
+            <div
+              style={{
+                display: "flex",
+                gap: "8px",
+                flexWrap: "wrap",
+                marginBottom: "16px",
+              }}
+            >
+              {labSteps.map((step, idx) => {
+                const active = labActiveStep === idx;
+                return (
+                  <button
+                    key={step.key}
+                    type="button"
+                    onClick={() => setLabActiveStep(idx)}
+                    style={{
+                      ...styles.presetBtn,
+                      backgroundColor: active ? "#0645e8" : "#091020",
+                      borderColor: active ? "#38bdf8" : "#334155",
+                      color: active ? "#fff" : "#94a3b8",
+                      fontWeight: active ? 700 : 500,
+                    }}
+                  >
+                    {step.title}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* شرح الخطوة النشطة */}
+            <div
+              style={{
+                ...styles.formulaBox,
+                textAlign: "left",
+                marginBottom: "20px",
+              }}
+            >
+              <strong style={{ color: "#e2e8f0" }}>
+                {currentLabStep.title}
+              </strong>
+              <div
+                style={{
+                  color: "#38bdf8",
+                  marginTop: "8px",
+                  fontFamily: "ui-monospace, Consolas, monospace",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {currentLabStep.formula}
+              </div>
+              <p
+                style={{
+                  color: "#94a3b8",
+                  marginBottom: 0,
+                  fontSize: ".85rem",
+                  lineHeight: 1.7,
+                  marginTop: "8px",
+                }}
+              >
+                {currentLabStep.explanation}
+              </p>
+            </div>
+
+            {/* عرض المصفوفتين: الخطوة النشطة + المقارنة مع الأصل */}
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(235px, 1fr))",
+                gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
                 gap: "18px",
               }}
             >
               <div style={styles.matrixCard}>
-                <h4 style={styles.matrixHeader}>01 · Bloc spatial original</h4>
+                <h4 style={styles.matrixHeader}>
+                  Étape active : {currentLabStep.title}
+                </h4>
                 <p
                   style={{ color: "#64748b", fontSize: ".72rem", marginTop: 0 }}
                 >
-                  Valeurs des pixels (0–255)
+                  {currentLabStep.kind === "centered" &&
+                    "Valeurs centrées (f − 128), plage [−128..127]"}
+                  {currentLabStep.kind === "dct" &&
+                    "Coefficients fréquentiels F(u,v)"}
+                  {currentLabStep.kind === "quant" &&
+                    "Après division par la table Q (nombreux zéros)"}
+                  {currentLabStep.kind === "recon" &&
+                    "Pixels reconstruits après IDCT (0..255)"}
                 </p>
                 <div style={styles.matrixTable}>
-                  {currentBlock.map((row, r) =>
-                    row.map((val, c) => (
-                      <div
-                        key={`orig-${r}-${c}`}
-                        title={`Pixel (${r}, ${c}) : ${val}`}
-                        style={{
-                          ...styles.matrixCell,
-                          backgroundColor: `rgba(56,189,248,${0.08 + (val / 255) * 0.52})`,
-                        }}
-                      >
-                        {val}
-                      </div>
-                    )),
-                  )}
-                </div>
-              </div>
-
-              <div style={styles.matrixCard}>
-                <h4 style={styles.matrixHeader}>02 · Coefficients DCT</h4>
-                <p
-                  style={{ color: "#64748b", fontSize: ".72rem", marginTop: 0 }}
-                >
-                  Domaine fréquentiel avant quantification
-                </p>
-                <div style={styles.matrixTable}>
-                  {dctRawMatrix.map((row, r) =>
-                    row.map((val, c) => (
-                      <div
-                        key={`dct-${r}-${c}`}
-                        title={`Coefficient F(${r}, ${c}) : ${val}`}
-                        style={{
-                          ...styles.matrixCell,
-                          backgroundColor:
-                            r === 0 && c === 0
-                              ? "rgba(6,69,232,.9)"
-                              : `rgba(139,92,246,${Math.min(0.8, Math.abs(val) / 180)})`,
-                        }}
-                      >
-                        {val}
-                      </div>
-                    )),
-                  )}
-                </div>
-              </div>
-
-              <div style={styles.matrixCard}>
-                <h4 style={styles.matrixHeader}>03 · Après quantification</h4>
-                <p
-                  style={{ color: "#64748b", fontSize: ".72rem", marginTop: 0 }}
-                >
-                  Division par la table Q puis arrondi
-                </p>
-                <div style={styles.matrixTable}>
-                  {quantizedMatrix.map((row, r) =>
-                    row.map((val, c) => (
-                      <div
-                        key={`quant-${r}-${c}`}
-                        title={`Q(${r}, ${c}) : ${quantTable[r][c]}`}
-                        style={{
-                          ...styles.matrixCell,
-                          backgroundColor:
-                            val === 0
-                              ? "rgba(15,23,42,.95)"
-                              : r === 0 && c === 0
-                                ? "rgba(6,69,232,.9)"
-                                : "rgba(16,185,129,.38)",
-                          color: val === 0 ? "#475569" : "#fff",
-                          fontWeight: val !== 0 ? "bold" : "normal",
-                        }}
-                      >
-                        {val}
-                      </div>
-                    )),
+                  {currentLabStep.matrix.map((row, r) =>
+                    row.map((val, c) => {
+                      let bg = "rgba(15,23,42,.95)";
+                      let color = "#cbd5e1";
+                      if (currentLabStep.kind === "centered") {
+                        const intensity = Math.max(
+                          0,
+                          Math.min(1, (val + 128) / 255),
+                        );
+                        bg = `rgba(56,189,248,${0.08 + intensity * 0.55})`;
+                        color = "#e2e8f0";
+                      } else if (currentLabStep.kind === "dct") {
+                        if (r === 0 && c === 0) bg = "rgba(6,69,232,.9)";
+                        else if (val < 0)
+                          bg = `rgba(244,63,94,${Math.min(0.7, Math.abs(val) / 180)})`;
+                        else
+                          bg = `rgba(139,92,246,${Math.min(0.8, Math.abs(val) / 180)})`;
+                        color = "#fff";
+                      } else if (currentLabStep.kind === "quant") {
+                        if (val === 0) {
+                          bg = "rgba(15,23,42,.95)";
+                          color = "#475569";
+                        } else if (r === 0 && c === 0) {
+                          bg = "rgba(6,69,232,.9)";
+                          color = "#fff";
+                        } else {
+                          bg = "rgba(16,185,129,.42)";
+                          color = "#fff";
+                        }
+                      } else {
+                        const intensity = Math.max(0, Math.min(1, val / 255));
+                        bg = `rgba(16,185,129,${0.08 + intensity * 0.5})`;
+                        color = "#e2e8f0";
+                      }
+                      return (
+                        <div
+                          key={`cur-${r}-${c}`}
+                          title={`(${r}, ${c}) : ${val}`}
+                          style={{
+                            ...styles.matrixCell,
+                            backgroundColor: bg,
+                            color,
+                          }}
+                        >
+                          {val}
+                        </div>
+                      );
+                    }),
                   )}
                 </div>
               </div>
 
               <div style={styles.matrixCard}>
                 <h4 style={styles.matrixHeader}>
-                  04 · Bloc reconstruit (IDCT)
+                  Bloc original &amp; différence
                 </h4>
                 <p
                   style={{ color: "#64748b", fontSize: ".72rem", marginTop: 0 }}
                 >
-                  Après quantification inverse et IDCT
+                  Cellule = valeur originale | en rouge : écart avec la
+                  reconstruction
                 </p>
                 <div style={styles.matrixTable}>
-                  {reconstructedBlock.map((row, r) =>
-                    row.map((val, c) => (
-                      <div
-                        key={`recon-${r}-${c}`}
-                        title={`Pixel reconstruit (${r}, ${c}) : ${val}`}
-                        style={{
-                          ...styles.matrixCell,
-                          backgroundColor: `rgba(16,185,129,${0.08 + (val / 255) * 0.5})`,
-                        }}
-                      >
-                        {val}
-                      </div>
-                    )),
+                  {currentBlock.map((row, r) =>
+                    row.map((val, c) => {
+                      const diff = reconstructedBlock[r][c] - val;
+                      const diffAbs = Math.abs(diff);
+                      const baseIntensity = Math.max(0, Math.min(1, val / 255));
+                      let bg = `rgba(56,189,248,${0.08 + baseIntensity * 0.45})`;
+                      if (diffAbs > 2) {
+                        const severity = Math.min(1, diffAbs / 30);
+                        bg = `rgba(239,68,68,${0.15 + severity * 0.65})`;
+                      }
+                      return (
+                        <div
+                          key={`orig-${r}-${c}`}
+                          title={`Original (${r},${c}) : ${val} | Reconstruit : ${reconstructedBlock[r][c]} | Écart : ${diff > 0 ? "+" : ""}${diff}`}
+                          style={{
+                            ...styles.matrixCell,
+                            backgroundColor: bg,
+                            color: "#e2e8f0",
+                            fontSize: ".62rem",
+                            flexDirection: "column",
+                            gap: 0,
+                          }}
+                        >
+                          <span>{val}</span>
+                          <span
+                            style={{
+                              fontSize: ".58rem",
+                              color: diffAbs > 2 ? "#fecaca" : "#94a3b8",
+                            }}
+                          >
+                            {diff > 0 ? `+${diff}` : diff}
+                          </span>
+                        </div>
+                      );
+                    }),
                   )}
                 </div>
               </div>
             </div>
 
-            <div style={{ ...styles.formulaBox, marginTop: "20px" }}>
-              <strong>Équation DCT 2D (8×8) :</strong>
-              <div
-                style={{
-                  color: "#38bdf8",
-                  marginTop: "8px",
-                  overflowWrap: "anywhere",
-                }}
-              >
-                F(u,v) = ¼ C(u)C(v) Σₓ₌₀⁷ Σᵧ₌₀⁷ [f(x,y)−128] cos((2x+1)uπ/16)
-                cos((2y+1)vπ/16)
-              </div>
-              <p
-                style={{
-                  color: "#94a3b8",
-                  marginBottom: 0,
-                  fontSize: ".8rem",
-                  lineHeight: 1.7,
-                }}
-              >
-                C(0)=1/√2 et C(k)=1 pour k&gt;0. La quantification utilise une
-                table de luminance ajustée selon le curseur. Les coefficients
-                sont ensuite parcourus en Zig-Zag puis compressés via RLE
-                (Run-Length Encoding) dans le conteneur ROM2.
-              </p>
-            </div>
-
+            {/* Zig-Zag + RLE */}
             <div style={{ ...styles.matrixCard, marginTop: "18px" }}>
               <h4 style={styles.matrixHeader}>
                 05 · Sérialisation Zig-Zag → RLE (64 coefficients)
@@ -1703,12 +1850,46 @@ export default function App() {
                   </div>
                 ))}
               </div>
+              <div style={{ marginTop: "14px" }}>
+                <strong style={{ color: "#e2e8f0", fontSize: ".85rem" }}>
+                  Encodage RLE résultant ({rlePairs.length} paires non nulles)
+                </strong>
+                <p
+                  style={{
+                    color: "#94a3b8",
+                    fontSize: ".78rem",
+                    margin: "6px 0 0",
+                    lineHeight: 1.7,
+                    fontFamily: "ui-monospace, Consolas, monospace",
+                  }}
+                >
+                  {rlePairs.slice(0, 24).map((p, i) => (
+                    <span
+                      key={i}
+                      style={{
+                        display: "inline-block",
+                        marginRight: "6px",
+                        padding: "2px 6px",
+                        borderRadius: "5px",
+                        background: "rgba(56,189,248,.12)",
+                        color: "#7dd3fc",
+                      }}
+                    >
+                      ({p.run}, {p.value})
+                    </span>
+                  ))}
+                  {rlePairs.length > 24 && (
+                    <span style={{ color: "#64748b" }}>
+                      … +{rlePairs.length - 24} paires
+                    </span>
+                  )}
+                </p>
+              </div>
             </div>
           </div>
         </main>
       )}
 
-      {/* ==================== 04. HOW IT WORKS ==================== */}
       {activeTab === "how" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
@@ -1721,7 +1902,6 @@ export default function App() {
               appliqué par le moteur .ROM v2 aux images, vidéos et flux audio.
             </p>
           </div>
-
           <div style={styles.stepsGrid}>
             {workflowSteps.map((step, index) => {
               const Icon = step.icon;
@@ -1764,7 +1944,6 @@ export default function App() {
               );
             })}
           </div>
-
           <div
             style={{
               ...styles.card,
@@ -1794,7 +1973,6 @@ export default function App() {
         </main>
       )}
 
-      {/* ==================== 05. BENCHMARK ==================== */}
       {activeTab === "benchmark" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
@@ -1807,7 +1985,6 @@ export default function App() {
               conservation de la qualité avec une compression supérieure.
             </p>
           </div>
-
           <div style={{ ...styles.card, marginBottom: "24px" }}>
             <h3 style={styles.panelTitle}>
               Graphiques Comparatifs de Performance
@@ -1833,7 +2010,6 @@ export default function App() {
                   >
                     {m.label}
                   </strong>
-
                   <div style={styles.barRow}>
                     <span style={styles.barLabel}>DCT LINK (.ROM v2)</span>
                     <div style={styles.barTrack}>
@@ -1849,7 +2025,6 @@ export default function App() {
                       {m.romText}
                     </span>
                   </div>
-
                   <div style={styles.barRow}>
                     <span style={styles.barLabel}>JPEG / Standard</span>
                     <div style={styles.barTrack}>
@@ -1863,7 +2038,6 @@ export default function App() {
                     </div>
                     <span style={styles.barValue}>{m.jpgText}</span>
                   </div>
-
                   <div style={styles.barRow}>
                     <span style={styles.barLabel}>Brut (PNG / WAV)</span>
                     <div style={styles.barTrack}>
@@ -1881,7 +2055,6 @@ export default function App() {
               ))}
             </div>
           </div>
-
           <div style={styles.card}>
             <table style={styles.table}>
               <thead>
@@ -1960,7 +2133,6 @@ export default function App() {
         </main>
       )}
 
-      {/* ==================== 06. DOCUMENTATION ==================== */}
       {activeTab === "docs" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
@@ -1973,7 +2145,6 @@ export default function App() {
               logicielle et spécification binaire du format .ROM v2 (28 octets).
             </p>
           </div>
-
           <div style={styles.featuresGrid}>
             <div style={styles.featureCard}>
               <div style={styles.featureIconBox}>
@@ -1986,7 +2157,6 @@ export default function App() {
                 lecteurs vidéo/audio et laboratoire DCT interactif.
               </p>
             </div>
-
             <div style={styles.featureCard}>
               <div style={styles.featureIconBox}>
                 <Server size={22} color="#38bdf8" />
@@ -1998,7 +2168,6 @@ export default function App() {
                 audio, RLE et calcul PSNR/SSIM/SNR.
               </p>
             </div>
-
             <div style={styles.featureCard}>
               <div style={styles.featureIconBox}>
                 <Box size={22} color="#38bdf8" />
@@ -2016,7 +2185,6 @@ export default function App() {
               </p>
             </div>
           </div>
-
           <div style={{ ...styles.card, marginTop: "24px" }}>
             <div
               style={{
