@@ -9,7 +9,6 @@ from skimage.metrics import peak_signal_noise_ratio as psnr_metric
 from skimage.metrics import structural_similarity as ssim_metric
 import imageio_ffmpeg
 
-# مصفوفة تكميم الإضاءة (Luminance Y)
 QUANT_Y = np.array([
     [16, 11, 10, 16, 24, 40, 51, 61],
     [12, 12, 14, 19, 26, 58, 60, 55],
@@ -21,7 +20,6 @@ QUANT_Y = np.array([
     [72, 92, 95, 98, 112, 100, 103, 99]
 ], dtype=np.float32)
 
-# مصفوفة تكميم الألوان (Chrominance Cr/Cb)
 QUANT_C = np.array([
     [17, 18, 24, 47, 99, 99, 99, 99],
     [18, 21, 26, 66, 99, 99, 99, 99],
@@ -44,11 +42,12 @@ ZIGZAG_INDICES = np.array([
     53, 60, 61, 54, 47, 55, 62, 63
 ], dtype=np.int32)
 
+assert sorted(ZIGZAG_INDICES.tolist()) == list(range(64)), "ZIGZAG_INDICES غير صالحة"
+
 INV_ZIGZAG_INDICES = np.argsort(ZIGZAG_INDICES)
 
 
 def _create_dct_matrix():
-    """بناء مصفوفة التحويل القياسية DCT 8x8 مرة واحدة لتسريع الحسابات المصفوفية"""
     T = np.zeros((8, 8), dtype=np.float32)
     for i in range(8):
         for j in range(8):
@@ -64,11 +63,18 @@ DCT_MAT_T = DCT_MAT.T
 
 
 def get_quant_matrix(base_matrix, quality):
+    """تكميم متوازن: أفضل جودة بأقل حجم. 100 = شبه بلا فقد."""
     q = max(1, min(100, int(quality)))
-    scale = 5000 / q if q < 50 else 200 - 2 * q
-    q_mat = np.floor((base_matrix * scale + 50) / 100)
+    if q >= 100:
+        return np.ones_like(base_matrix, dtype=np.float32)
+    if q >= 50:
+        scale = 200.0 - 2.0 * q
+    else:
+        scale = 5000.0 / q
+    scale = max(8.0, scale)
+    q_mat = np.floor((base_matrix * scale + 50.0) / 100.0)
     q_mat[q_mat < 1] = 1
-    return q_mat
+    return q_mat.astype(np.float32)
 
 
 def rle_encode_stream(coeffs_1d):
@@ -83,16 +89,16 @@ def rle_encode_stream(coeffs_1d):
 
 
 def rle_decode_stream(buf, offset, total_len):
-    count = struct.unpack(">I", buf[offset:offset+4])[0]
+    count = struct.unpack(">I", buf[offset:offset + 4])[0]
     offset += 4
     out = np.zeros(total_len, dtype=np.int16)
     if count == 0:
         return out, offset
     runs_bytes = count * 2
     vals_bytes = count * 2
-    zero_runs = np.frombuffer(buf[offset:offset+runs_bytes], dtype=np.uint16)
+    zero_runs = np.frombuffer(buf[offset:offset + runs_bytes], dtype=np.uint16)
     offset += runs_bytes
-    values = np.frombuffer(buf[offset:offset+vals_bytes], dtype=np.int16)
+    values = np.frombuffer(buf[offset:offset + vals_bytes], dtype=np.int16)
     offset += vals_bytes
     positions = np.cumsum(zero_runs.astype(np.int64) + 1) - 1
     out[positions] = values
@@ -100,7 +106,6 @@ def rle_decode_stream(buf, offset, total_len):
 
 
 def _encode_plane_dct(plane_float, q_mat):
-    """ضغط مستوى كامل باستخدام الضرب المصفوفي المتجهي بدون حلقات تكرارية"""
     h, w = plane_float.shape
     pad_h = (8 - h % 8) % 8
     pad_w = (8 - w % 8) % 8
@@ -111,12 +116,10 @@ def _encode_plane_dct(plane_float, q_mat):
     dct_blocks = np.matmul(np.matmul(DCT_MAT, blocks), DCT_MAT_T)
     q_blocks = np.round(dct_blocks / q_mat[None, :, :]).astype(np.int16).reshape(-1, 64)
     zz_blocks = q_blocks[:, ZIGZAG_INDICES]
-
     return rle_encode_stream(zz_blocks.ravel())
 
 
 def _decode_plane_dct(rle_buf, offset, orig_shape, q_mat):
-    """فك ضغط مستوى كامل باستخدام IDCT المصفوفي المتجهي"""
     h, w = orig_shape
     ph = h + (8 - h % 8) % 8
     pw = w + (8 - w % 8) % 8
@@ -142,8 +145,7 @@ def pack_rom_v2(media_type, width, height, quality, payload_bytes, frames=1, fps
     return header + compressed_payload
 
 
-# ==================== 1. محرك الصور (ROM v2 Image) ====================
-def compress_image_dct(input_path, output_rom_path, quality=40):
+def compress_image_dct(input_path, output_rom_path, quality=80):
     img = cv2.imread(input_path)
     if img is None:
         raise ValueError("Impossible de lire l'image source.")
@@ -185,13 +187,12 @@ def decompress_image_dct(rom_path, output_image_path):
     Cr_sub, offset = _decode_plane_dct(raw_payload, offset, (hc, wc), q_c)
     Cb_sub, offset = _decode_plane_dct(raw_payload, offset, (hc, wc), q_c)
 
-    Cr_rec = cv2.resize(Cr_sub, (w, h), interpolation=cv2.INTER_CUBIC)
-    Cb_rec = cv2.resize(Cb_sub, (w, h), interpolation=cv2.INTER_CUBIC)
+    Cr_rec = cv2.resize(Cr_sub, (w, h), interpolation=cv2.INTER_LINEAR)
+    Cb_rec = cv2.resize(Cb_sub, (w, h), interpolation=cv2.INTER_LINEAR)
     ycrcb = np.clip(np.stack([Y_rec, Cr_rec, Cb_rec], axis=-1) + 128.0, 0, 255).astype(np.uint8)
     cv2.imwrite(output_image_path, cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR))
 
 
-# ==================== 2. محرك الصوت الأصيل (MDCT Codec) ====================
 def _build_mdct_matrix(N):
     M = N // 2
     n = np.arange(N)[None, :]
@@ -201,7 +202,7 @@ def _build_mdct_matrix(N):
     return (cos_mat * win[None, :]).astype(np.float32), win.astype(np.float32)
 
 
-def compress_audio_mdct_bytes(pcm_float, sample_rate, quality=40, N=1024):
+def compress_audio_mdct_bytes(pcm_float, sample_rate, quality=80, N=1024):
     M = N // 2
     orig_len = len(pcm_float)
     pad_len = (M - (orig_len % M)) % M + M
@@ -210,7 +211,7 @@ def compress_audio_mdct_bytes(pcm_float, sample_rate, quality=40, N=1024):
 
     mdct_mat, _ = _build_mdct_matrix(N)
     freq_weights = np.linspace(1.0, 6.0, M, dtype=np.float32)
-    q_step = (105 - max(10, min(95, quality))) * 18.0 * freq_weights
+    q_step = (101 - max(5, min(100, quality))) * 9.0 * freq_weights
 
     frames = np.lib.stride_tricks.sliding_window_view(padded, N)[::M][:num_frames]
     coeffs = frames @ mdct_mat.T
@@ -220,8 +221,8 @@ def compress_audio_mdct_bytes(pcm_float, sample_rate, quality=40, N=1024):
     return meta + rle_encode_stream(q_coeffs.ravel())
 
 
-def decompress_audio_mdct_bytes(buf, offset, quality=40):
-    orig_len, num_frames, N = struct.unpack(">IIH", buf[offset:offset+10])
+def decompress_audio_mdct_bytes(buf, offset, quality=80):
+    orig_len, num_frames, N = struct.unpack(">IIH", buf[offset:offset + 10])
     offset += 10
     M = N // 2
     flat_q, new_offset = rle_decode_stream(buf, offset, num_frames * M)
@@ -229,21 +230,20 @@ def decompress_audio_mdct_bytes(buf, offset, quality=40):
 
     mdct_mat, win = _build_mdct_matrix(N)
     freq_weights = np.linspace(1.0, 6.0, M, dtype=np.float32)
-    q_step = (105 - max(10, min(95, quality))) * 18.0 * freq_weights
+    q_step = (101 - max(5, min(100, quality))) * 9.0 * freq_weights
 
     dequant = q_coeffs * q_step[None, :]
     rec_frames = (2.0 / M) * (dequant @ mdct_mat) * win[None, :]
 
     out_padded = np.zeros((num_frames - 1) * M + N, dtype=np.float32)
     for i in range(num_frames):
-        out_padded[i * M : i * M + N] += rec_frames[i]
+        out_padded[i * M:i * M + N] += rec_frames[i]
 
-    rec_pcm = np.clip(out_padded[M : M + orig_len], -32768.0, 32767.0).astype(np.int16)
+    rec_pcm = np.clip(out_padded[M:M + orig_len], -32768.0, 32767.0).astype(np.int16)
     return rec_pcm, new_offset
 
 
-def compress_audio_rom_native(input_audio_path, output_rom_path, quality=40):
-    """ضغط ملف صوتي مستقل بتحويل MDCT وتخزينه داخل حاوية .ROM v2"""
+def compress_audio_rom_native(input_audio_path, output_rom_path, quality=80):
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     temp_wav = output_rom_path + ".in.wav"
     sample_rate = 22050
@@ -275,7 +275,6 @@ def compress_audio_rom_native(input_audio_path, output_rom_path, quality=40):
 
 
 def decompress_audio_rom_native(rom_path, output_wav_path):
-    """فك ضغط ملف صوتي .ROM v2 عبر Inverse MDCT إلى WAV للمعاينة"""
     with open(rom_path, "rb") as f:
         data = f.read()
 
@@ -292,9 +291,7 @@ def decompress_audio_rom_native(rom_path, output_wav_path):
         wf.writeframes(rec_pcm.tobytes())
 
 
-# ==================== 3. محرك الفيديو + الصوت الأصيل (.ROM v2) ====================
-def compress_video_rom_native(input_video_path, output_rom_path, quality=40, max_frames=None):
-    """ضغط كامل الفيديو (I-Frames + Delta P-Frames + DCT 8x8) والصوت (MDCT) داخل ملف .ROM أصيل"""
+def compress_video_rom_native(input_video_path, output_rom_path, quality=80, max_frames=None):
     cap = cv2.VideoCapture(input_video_path)
     if not cap.isOpened():
         raise ValueError("Impossible d'ouvrir la vidéo source.")
@@ -310,8 +307,8 @@ def compress_video_rom_native(input_video_path, output_rom_path, quality=40, max
 
     q_y = get_quant_matrix(QUANT_Y, quality)
     q_c = get_quant_matrix(QUANT_C, quality)
-    q_y_delta = np.maximum(1, q_y * 0.85)
-    q_c_delta = np.maximum(1, q_c * 0.85)
+    q_y_delta = np.maximum(1, q_y * 0.70)
+    q_c_delta = np.maximum(1, q_c * 0.70)
 
     frame_streams = []
     ref_Y = ref_Cr = ref_Cb = None
@@ -358,8 +355,8 @@ def compress_video_rom_native(input_video_path, output_rom_path, quality=40, max
 
         if frame_idx % 30 == 0:
             orig_frames_eval.append(frame)
-            cr_full = cv2.resize(ref_Cr, (w, h), interpolation=cv2.INTER_CUBIC)
-            cb_full = cv2.resize(ref_Cb, (w, h), interpolation=cv2.INTER_CUBIC)
+            cr_full = cv2.resize(ref_Cr, (w, h), interpolation=cv2.INTER_LINEAR)
+            cb_full = cv2.resize(ref_Cb, (w, h), interpolation=cv2.INTER_LINEAR)
             rec_bgr = cv2.cvtColor(
                 np.clip(np.stack([ref_Y, cr_full, cb_full], axis=-1) + 128.0, 0, 255).astype(np.uint8),
                 cv2.COLOR_YCrCb2BGR
@@ -369,7 +366,6 @@ def compress_video_rom_native(input_video_path, output_rom_path, quality=40, max
         frame_idx += 1
     cap.release()
 
-    # استخراج وضغط الصوت الكامل عبر MDCT
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     temp_wav = output_rom_path + ".tmp.wav"
     sample_rate = 16000
@@ -420,7 +416,6 @@ def compress_video_rom_native(input_video_path, output_rom_path, quality=40, max
 
 
 def decompress_video_rom_native(rom_path, output_mp4_path):
-    """فك ضغط ملف الفيديو والصوت الأصيل .ROM v2 وإعادة بنائه كاملاً للعرض"""
     with open(rom_path, "rb") as f:
         data = f.read()
 
@@ -435,7 +430,7 @@ def decompress_video_rom_native(rom_path, output_mp4_path):
     has_audio = False
 
     if audio_len > 0:
-        rec_pcm, _ = decompress_audio_mdct_bytes(raw_payload[offset:offset+audio_len], 0, quality=quality)
+        rec_pcm, _ = decompress_audio_mdct_bytes(raw_payload[offset:offset + audio_len], 0, quality=quality)
         with wave.open(temp_wav, "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
@@ -446,15 +441,15 @@ def decompress_video_rom_native(rom_path, output_mp4_path):
 
     q_y = get_quant_matrix(QUANT_Y, quality)
     q_c = get_quant_matrix(QUANT_C, quality)
-    q_y_delta = np.maximum(1, q_y * 0.85)
-    q_c_delta = np.maximum(1, q_c * 0.85)
+    q_y_delta = np.maximum(1, q_y * 0.70)
+    q_c_delta = np.maximum(1, q_c * 0.70)
 
     temp_raw_avi = output_mp4_path + ".raw.avi"
     writer = cv2.VideoWriter(temp_raw_avi, cv2.VideoWriter_fourcc(*"MJPG"), fps, (w, h))
 
     ref_Y = ref_Cr = ref_Cb = None
     for _ in range(frames):
-        f_type = raw_payload[offset:offset+1]
+        f_type = raw_payload[offset:offset + 1]
         offset += 1
         if f_type == b"I":
             ref_Y, offset = _decode_plane_dct(raw_payload, offset, (h, w), q_y)
@@ -468,8 +463,8 @@ def decompress_video_rom_native(rom_path, output_mp4_path):
             ref_Cr = np.clip(ref_Cr + d_cr, -128.0, 127.0)
             ref_Cb = np.clip(ref_Cb + d_cb, -128.0, 127.0)
 
-        cr_full = cv2.resize(ref_Cr, (w, h), interpolation=cv2.INTER_CUBIC)
-        cb_full = cv2.resize(ref_Cb, (w, h), interpolation=cv2.INTER_CUBIC)
+        cr_full = cv2.resize(ref_Cr, (w, h), interpolation=cv2.INTER_LINEAR)
+        cb_full = cv2.resize(ref_Cb, (w, h), interpolation=cv2.INTER_LINEAR)
         bgr = cv2.cvtColor(np.clip(np.stack([ref_Y, cr_full, cb_full], axis=-1) + 128.0, 0, 255).astype(np.uint8), cv2.COLOR_YCrCb2BGR)
         writer.write(bgr)
     writer.release()
@@ -490,6 +485,10 @@ def decompress_video_rom_native(rom_path, output_mp4_path):
 def evaluate_image_metrics(orig_path, rom_path, rec_path, comp_bytes):
     orig = cv2.imread(orig_path)
     rec = cv2.imread(rec_path)
+    if orig is None or rec is None:
+        raise ValueError("Impossible de lire l'image pour l'évaluation.")
+    if orig.shape != rec.shape:
+        rec = cv2.resize(rec, (orig.shape[1], orig.shape[0]))
     orig_sz = os.path.getsize(orig_path)
     ratio = round(orig_sz / comp_bytes, 2) if comp_bytes > 0 else 1.0
     psnr_val = round(float(psnr_metric(orig, rec, data_range=255)), 2)
