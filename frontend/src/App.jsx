@@ -34,7 +34,7 @@ const apiUrl = (url) =>
 
 const BLOCK_PRESETS = {
   gradient: {
-    name: "Dégradé Doux (Ciel / Peau)",
+    name: "Dégradé Doux",
     data: [
       [140, 144, 147, 150, 154, 158, 162, 166],
       [142, 146, 149, 153, 157, 161, 165, 169],
@@ -47,7 +47,7 @@ const BLOCK_PRESETS = {
     ],
   },
   edges: {
-    name: "Contours Nets (Texte / Architecture)",
+    name: "Contours Nets",
     data: [
       [40, 42, 45, 220, 225, 222, 48, 44],
       [41, 44, 46, 222, 228, 224, 46, 42],
@@ -60,7 +60,7 @@ const BLOCK_PRESETS = {
     ],
   },
   texture: {
-    name: "Texture Complexe (Végétation)",
+    name: "Texture Complexe",
     data: [
       [140, 144, 147, 140, 140, 155, 179, 175],
       [144, 152, 140, 147, 140, 148, 167, 179],
@@ -113,10 +113,8 @@ const dct8x8 = (block) =>
   );
 const jpegQuantTable = (quality) => {
   const q = Math.max(1, Math.min(100, quality));
-  if (q >= 100) {
-    return BASE_QUANT_MATRIX.map((row) => row.map(() => 1));
-  }
-  const scale = Math.max(10, q < 50 ? 5000 / q : 200 - 2 * q);
+  if (q >= 100) return BASE_QUANT_MATRIX.map((row) => row.map(() => 1));
+  const scale = q >= 50 ? 200 - 2 * q : Math.max(8, 5000 / q);
   return BASE_QUANT_MATRIX.map((row) =>
     row.map((value) => Math.max(1, Math.floor((value * scale + 50) / 100))),
   );
@@ -147,18 +145,29 @@ const matrixToZigzag = (matrix) => {
   return ordered;
 };
 
+const qualityLabel = (q) =>
+  q >= 95
+    ? "Quasi sans perte"
+    : q >= 80
+      ? "Très haute qualité"
+      : q >= 60
+        ? "Équilibré"
+        : q >= 40
+          ? "Compression forte"
+          : "Compression extrême";
+
 export default function App() {
   const [activeTab, setActiveTab] = useState("home");
   const [videoMissing, setVideoMissing] = useState(false);
 
   const [studioFile, setStudioFile] = useState(null);
-  const [studioQuality, setStudioQuality] = useState(75);
+  const [studioQuality, setStudioQuality] = useState(80);
   const [studioLoading, setStudioLoading] = useState(false);
   const [studioResult, setStudioResult] = useState(null);
   const [studioError, setStudioError] = useState("");
   const [sliderPos, setSliderPos] = useState(50);
 
-  const [labQuality, setLabQuality] = useState(75);
+  const [labQuality, setLabQuality] = useState(80);
   const [selectedPreset, setSelectedPreset] = useState("texture");
   const [labImagePixels, setLabImagePixels] = useState(null);
   const [labImageMeta, setLabImageMeta] = useState(null);
@@ -335,6 +344,24 @@ export default function App() {
   );
   const psnr = mse === 0 ? Infinity : 10 * Math.log10((255 * 255) / mse);
 
+  const changedPixels = useMemo(
+    () =>
+      currentBlock
+        .flat()
+        .filter((v, i) => Math.abs(reconstructedBlock.flat()[i] - v) > 2)
+        .length,
+    [currentBlock, reconstructedBlock],
+  );
+  const maxDiff = useMemo(
+    () =>
+      Math.max(
+        ...currentBlock
+          .flat()
+          .map((v, i) => Math.abs(reconstructedBlock.flat()[i] - v)),
+      ),
+    [currentBlock, reconstructedBlock],
+  );
+
   const rlePairs = useMemo(() => {
     const pairs = [];
     let run = 0;
@@ -474,12 +501,38 @@ export default function App() {
         *, *::before, *::after { box-sizing: border-box; }
         body { overflow-x: hidden; }
         img, video, canvas { max-width: 100%; }
-        @media (max-width: 900px) { .dct-responsive-grid, .dct-pipeline-grid { grid-template-columns: 1fr 1fr !important; } }
-        @media (max-width: 680px) { .dct-responsive-grid, .dct-pipeline-grid { grid-template-columns: 1fr !important; } .dct-footer { flex-direction: column; align-items: flex-start !important; } }
+        @media (max-width: 1024px) {
+          .dct-hero-grid { grid-template-columns: 1fr !important; gap: 28px !important; }
+          .dct-features-grid { grid-template-columns: 1fr 1fr !important; }
+          .dct-studio-grid { grid-template-columns: 1fr !important; }
+          .dct-steps-grid { grid-template-columns: 1fr 1fr !important; }
+          .dct-pipeline-grid { grid-template-columns: 1fr 1fr !important; }
+          .dct-lab-grid { grid-template-columns: 1fr !important; }
+          .dct-studio-metrics { grid-template-columns: 1fr 1fr !important; }
+          .dct-bar-row { grid-template-columns: 1fr !important; gap: 6px !important; }
+          .dct-nav-links { justify-content: flex-start !important; }
+          .dct-pixel-grid { grid-template-columns: 1fr !important; }
+        }
+        @media (max-width: 680px) {
+          .dct-hero-grid { grid-template-columns: 1fr !important; gap: 20px !important; }
+          .dct-features-grid { grid-template-columns: 1fr !important; }
+          .dct-steps-grid { grid-template-columns: 1fr !important; }
+          .dct-pipeline-grid { grid-template-columns: 1fr !important; }
+          .dct-studio-metrics { grid-template-columns: 1fr !important; }
+          .dct-nav-top-row { flex-direction: column !important; align-items: flex-start !important; gap: 10px !important; }
+          .dct-hero-title { font-size: 1.85rem !important; }
+          .dct-section-title { font-size: 1.4rem !important; }
+          .dct-footer { flex-direction: column !important; align-items: flex-start !important; }
+          .dct-slider-wrapper { height: 240px !important; }
+          .dct-matrix-cell { font-size: 0.55rem !important; }
+          .dct-table { font-size: 0.78rem !important; }
+          .dct-table th, .dct-table td { padding: 8px !important; }
+          .dct-lab-upload-grid { grid-template-columns: 1fr !important; }
+        }
       `}</style>
 
       <nav style={styles.navbar}>
-        <div style={styles.navTopRow}>
+        <div className="dct-nav-top-row" style={styles.navTopRow}>
           <div style={styles.brand} onClick={() => setActiveTab("home")}>
             <img
               src="https://studyinalgeria.dz/storage/Uploads/pages/20776/_logo_photo_1743262813.png"
@@ -502,7 +555,7 @@ export default function App() {
             <ArrowRight size={14} />
           </button>
         </div>
-        <div style={styles.navLinks}>
+        <div className="dct-nav-links" style={styles.navLinks}>
           {navItems.map((item, index) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -541,7 +594,7 @@ export default function App() {
 
       {activeTab === "home" && (
         <main style={styles.container}>
-          <div style={styles.heroGrid}>
+          <div className="dct-hero-grid" style={styles.heroGrid}>
             <div style={styles.heroContent}>
               <div style={styles.pillBadge}>
                 <Sparkles size={14} color="#38bdf8" />
@@ -549,7 +602,7 @@ export default function App() {
                   Next-Gen Native Image, Video & Audio Codec (.ROM v2)
                 </span>
               </div>
-              <h1 style={styles.heroTitle}>
+              <h1 className="dct-hero-title" style={styles.heroTitle}>
                 La nouvelle ère de la compression native par{" "}
                 <span style={styles.gradientText}>Algorithme .ROM v2</span>
               </h1>
@@ -577,7 +630,7 @@ export default function App() {
               </div>
               <div style={styles.authorsBox}>
                 Préparé par <strong>Naceri Rayane</strong> &{" "}
-                <strong>Nekrouf Oumaria</strong> — Faculté M.I.T | Spécialité :
+                <strong>Nekrouf ElOumria</strong> — Faculté M.I.T | Spécialité :
                 Télécommunications Avancées
               </div>
             </div>
@@ -644,7 +697,7 @@ export default function App() {
             </div>
           </div>
 
-          <div style={styles.featuresGrid}>
+          <div className="dct-features-grid" style={styles.featuresGrid}>
             <div style={styles.featureCard}>
               <div style={styles.featureIconBox}>
                 <Zap size={22} color="#38bdf8" />
@@ -688,7 +741,10 @@ export default function App() {
                 <span style={styles.sectionEyebrow}>
                   LE PROCESSUS EN UN COUP D’ŒIL
                 </span>
-                <h2 style={{ ...styles.sectionTitle, marginTop: "8px" }}>
+                <h2
+                  className="dct-section-title"
+                  style={{ ...styles.sectionTitle, marginTop: "8px" }}
+                >
                   Du fichier brut au conteneur .ROM v2
                 </h2>
                 <p style={styles.sectionSub}>
@@ -784,6 +840,7 @@ export default function App() {
             <div>
               <span style={styles.sectionEyebrow}>PRÊT À ESSAYER ?</span>
               <h2
+                className="dct-section-title"
                 style={{
                   ...styles.sectionTitle,
                   fontSize: "1.45rem",
@@ -818,7 +875,7 @@ export default function App() {
       {activeTab === "studio" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
-            <h2 style={styles.sectionTitle}>
+            <h2 className="dct-section-title" style={styles.sectionTitle}>
               Studio de Compression Native :{" "}
               <span style={{ color: "#38bdf8" }}>
                 Images, Vidéo &amp; Audio (.ROM)
@@ -830,7 +887,7 @@ export default function App() {
             </p>
           </div>
 
-          <div style={styles.studioGrid}>
+          <div className="dct-studio-grid" style={styles.studioGrid}>
             <div style={styles.card}>
               <h3 style={styles.panelTitle}>1. Paramètres du Moteur</h3>
 
@@ -882,6 +939,7 @@ export default function App() {
                   type="range"
                   min="10"
                   max="100"
+                  step="1"
                   value={studioQuality}
                   onChange={(e) => setStudioQuality(Number(e.target.value))}
                   style={{
@@ -899,8 +957,10 @@ export default function App() {
                     marginTop: "4px",
                   }}
                 >
-                  <span>Compression forte</span>
-                  <span>Qualité maximale (100 = sans perte DCT)</span>
+                  <span>Compression extrême</span>
+                  <span style={{ color: "#38bdf8" }}>
+                    {qualityLabel(studioQuality)}
+                  </span>
                 </div>
               </div>
 
@@ -962,7 +1022,10 @@ export default function App() {
                 </div>
               ) : studioResult.media_type === "image" ? (
                 <>
-                  <div style={styles.sliderWrapper}>
+                  <div
+                    className="dct-slider-wrapper"
+                    style={styles.sliderWrapper}
+                  >
                     <img
                       src={studioResult.compressed_b64}
                       alt="Après Compression"
@@ -1014,7 +1077,10 @@ export default function App() {
                       style={styles.rangeOverlay}
                     />
                   </div>
-                  <div style={styles.studioMetricsGrid}>
+                  <div
+                    className="dct-studio-metrics"
+                    style={styles.studioMetricsGrid}
+                  >
                     <div style={styles.studioMetricBox}>
                       <span style={styles.metricTitle}>Réduction du poids</span>
                       <strong style={{ fontSize: "1.4rem", color: "#10b981" }}>
@@ -1055,7 +1121,7 @@ export default function App() {
                 </>
               ) : studioResult.media_type === "video" ? (
                 <div>
-                  <div style={styles.labMatrixGrid}>
+                  <div className="dct-lab-grid" style={styles.labMatrixGrid}>
                     <div style={styles.compCard}>
                       <div
                         style={{
@@ -1107,7 +1173,10 @@ export default function App() {
                       />
                     </div>
                   </div>
-                  <div style={styles.studioMetricsGrid}>
+                  <div
+                    className="dct-studio-metrics"
+                    style={styles.studioMetricsGrid}
+                  >
                     <div style={styles.studioMetricBox}>
                       <span style={styles.metricTitle}>
                         Réduction vidéo + audio (.ROM)
@@ -1156,7 +1225,7 @@ export default function App() {
                 </div>
               ) : studioResult.media_type === "audio" ? (
                 <div>
-                  <div style={styles.labMatrixGrid}>
+                  <div className="dct-lab-grid" style={styles.labMatrixGrid}>
                     <div style={styles.compCard}>
                       <div
                         style={{
@@ -1206,7 +1275,10 @@ export default function App() {
                       />
                     </div>
                   </div>
-                  <div style={styles.studioMetricsGrid}>
+                  <div
+                    className="dct-studio-metrics"
+                    style={styles.studioMetricsGrid}
+                  >
                     <div style={styles.studioMetricBox}>
                       <span style={styles.metricTitle}>
                         Réduction audio (.ROM)
@@ -1262,7 +1334,7 @@ export default function App() {
       {activeTab === "lab" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
-            <h2 style={styles.sectionTitle}>
+            <h2 className="dct-section-title" style={styles.sectionTitle}>
               Anatomie Technique :{" "}
               <span style={{ color: "#38bdf8" }}>Laboratoire DCT 8×8</span>
             </h2>
@@ -1336,6 +1408,7 @@ export default function App() {
               )}
               {labImageMeta && (
                 <div
+                  className="dct-lab-upload-grid"
                   style={{
                     display: "grid",
                     gridTemplateColumns:
@@ -1525,8 +1598,10 @@ export default function App() {
                     fontSize: ".7rem",
                   }}
                 >
-                  <span>Compression forte</span>
-                  <span>Qualité élevée (100 = sans perte)</span>
+                  <span>Compression extrême</span>
+                  <span style={{ color: "#38bdf8" }}>
+                    {qualityLabel(labQuality)}
+                  </span>
                 </div>
                 <div
                   style={{
@@ -1536,7 +1611,7 @@ export default function App() {
                     flexWrap: "wrap",
                   }}
                 >
-                  {[25, 50, 75, 95, 100].map((q) => (
+                  {[25, 50, 75, 90, 100].map((q) => (
                     <button
                       key={q}
                       type="button"
@@ -1551,7 +1626,7 @@ export default function App() {
                         color: labQuality === q ? "#fff" : "#94a3b8",
                       }}
                     >
-                      {q}%
+                      {q === 100 ? "Max" : `${q}%`}
                     </button>
                   ))}
                 </div>
@@ -1561,14 +1636,24 @@ export default function App() {
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
+                gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
                 gap: "12px",
                 marginBottom: "20px",
               }}
             >
               {[
                 [
-                  "Coefficients nuls (RLE)",
+                  "Pixels modifiés (>2)",
+                  `${changedPixels}/64`,
+                  "Cellules dont l'écart dépasse 2 niveaux",
+                ],
+                [
+                  "Écart maximal",
+                  maxDiff,
+                  "Plus grand écart absolu entre original et reconstruit",
+                ],
+                [
+                  "Coefficients nuls",
                   `${zeroCount}/64`,
                   `${Math.round((zeroCount / 64) * 100)}% des coefficients quantifiés sont nuls`,
                 ],
@@ -1581,11 +1666,6 @@ export default function App() {
                   "Qualité PSNR",
                   Number.isFinite(psnr) ? `${psnr.toFixed(2)} dB` : "∞ dB",
                   "Mesure de fidélité après IDCT",
-                ],
-                [
-                  "Coefficients conservés",
-                  `${64 - zeroCount}/64`,
-                  "Valeurs non nulles encodées par RLE",
                 ],
               ].map(([label, value, note]) => (
                 <div
@@ -1623,7 +1703,6 @@ export default function App() {
               ))}
             </div>
 
-            {/* Onglets pédagogiques */}
             <div
               style={{
                 display: "flex",
@@ -1653,7 +1732,6 @@ export default function App() {
               })}
             </div>
 
-            {/* شرح الخطوة النشطة */}
             <div
               style={{
                 ...styles.formulaBox,
@@ -1687,7 +1765,6 @@ export default function App() {
               </p>
             </div>
 
-            {/* عرض المصفوفتين: الخطوة النشطة + المقارنة مع الأصل */}
             <div
               style={{
                 display: "grid",
@@ -1801,7 +1878,7 @@ export default function App() {
                           <span>{val}</span>
                           <span
                             style={{
-                              fontSize: ".58rem",
+                              fontSize: ".55rem",
                               color: diffAbs > 2 ? "#fecaca" : "#94a3b8",
                             }}
                           >
@@ -1815,7 +1892,81 @@ export default function App() {
               </div>
             </div>
 
-            {/* Zig-Zag + RLE */}
+            <div style={{ ...styles.matrixCard, marginTop: "18px" }}>
+              <h4 style={styles.matrixHeader}>
+                Profil des pixels (ligne centrale)
+              </h4>
+              <p style={{ color: "#64748b", fontSize: ".72rem", marginTop: 0 }}>
+                Barres bleues : original · barres vertes/rouges : reconstruit
+                (rouge si écart &gt; 2)
+              </p>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "flex-end",
+                  gap: "6px",
+                  height: "180px",
+                }}
+              >
+                {currentBlock[4].map((val, i) => {
+                  const rec = reconstructedBlock[4][i];
+                  const diff = Math.abs(rec - val);
+                  return (
+                    <div
+                      key={`prof-${i}`}
+                      style={{
+                        flex: 1,
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        gap: "2px",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: "2px",
+                          alignItems: "flex-end",
+                          height: "120px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: "45%",
+                            height: `${(val / 255) * 100}%`,
+                            backgroundColor: "rgba(56,189,248,.75)",
+                            borderRadius: "3px 3px 0 0",
+                          }}
+                          title={`Original : ${val}`}
+                        />
+                        <div
+                          style={{
+                            width: "45%",
+                            height: `${(rec / 255) * 100}%`,
+                            backgroundColor:
+                              diff > 2
+                                ? "rgba(239,68,68,.75)"
+                                : "rgba(16,185,129,.75)",
+                            borderRadius: "3px 3px 0 0",
+                          }}
+                          title={`Reconstruit : ${rec} (écart ${rec - val})`}
+                        />
+                      </div>
+                      <span
+                        style={{
+                          fontSize: ".55rem",
+                          color: diff > 2 ? "#f87171" : "#64748b",
+                        }}
+                      >
+                        {rec - val > 0 ? "+" : ""}
+                        {rec - val}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             <div style={{ ...styles.matrixCard, marginTop: "18px" }}>
               <h4 style={styles.matrixHeader}>
                 05 · Sérialisation Zig-Zag → RLE (64 coefficients)
@@ -1893,7 +2044,7 @@ export default function App() {
       {activeTab === "how" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
-            <h2 style={styles.sectionTitle}>
+            <h2 className="dct-section-title" style={styles.sectionTitle}>
               Comment ça marche :{" "}
               <span style={{ color: "#38bdf8" }}>Le Voyage des Données</span>
             </h2>
@@ -1902,7 +2053,7 @@ export default function App() {
               appliqué par le moteur .ROM v2 aux images, vidéos et flux audio.
             </p>
           </div>
-          <div style={styles.stepsGrid}>
+          <div className="dct-steps-grid" style={styles.stepsGrid}>
             {workflowSteps.map((step, index) => {
               const Icon = step.icon;
               const isSelected = activeWorkStep === index;
@@ -1976,7 +2127,7 @@ export default function App() {
       {activeTab === "benchmark" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
-            <h2 style={styles.sectionTitle}>
+            <h2 className="dct-section-title" style={styles.sectionTitle}>
               Preuve Expérimentale :{" "}
               <span style={{ color: "#38bdf8" }}>ROM v2 vs Standards</span>
             </h2>
@@ -2010,7 +2161,7 @@ export default function App() {
                   >
                     {m.label}
                   </strong>
-                  <div style={styles.barRow}>
+                  <div className="dct-bar-row" style={styles.barRow}>
                     <span style={styles.barLabel}>DCT LINK (.ROM v2)</span>
                     <div style={styles.barTrack}>
                       <div
@@ -2025,7 +2176,7 @@ export default function App() {
                       {m.romText}
                     </span>
                   </div>
-                  <div style={styles.barRow}>
+                  <div className="dct-bar-row" style={styles.barRow}>
                     <span style={styles.barLabel}>JPEG / Standard</span>
                     <div style={styles.barTrack}>
                       <div
@@ -2038,7 +2189,7 @@ export default function App() {
                     </div>
                     <span style={styles.barValue}>{m.jpgText}</span>
                   </div>
-                  <div style={styles.barRow}>
+                  <div className="dct-bar-row" style={styles.barRow}>
                     <span style={styles.barLabel}>Brut (PNG / WAV)</span>
                     <div style={styles.barTrack}>
                       <div
@@ -2056,7 +2207,7 @@ export default function App() {
             </div>
           </div>
           <div style={styles.card}>
-            <table style={styles.table}>
+            <table className="dct-table" style={styles.table}>
               <thead>
                 <tr>
                   <th style={styles.th}>Critère d&apos;Évaluation</th>
@@ -2136,7 +2287,7 @@ export default function App() {
       {activeTab === "docs" && (
         <main style={styles.container}>
           <div style={{ marginBottom: "28px" }}>
-            <h2 style={styles.sectionTitle}>
+            <h2 className="dct-section-title" style={styles.sectionTitle}>
               Architecture &amp; Documentation :{" "}
               <span style={{ color: "#38bdf8" }}>Conteneur .ROM v2</span>
             </h2>
@@ -2145,7 +2296,7 @@ export default function App() {
               logicielle et spécification binaire du format .ROM v2 (28 octets).
             </p>
           </div>
-          <div style={styles.featuresGrid}>
+          <div className="dct-features-grid" style={styles.featuresGrid}>
             <div style={styles.featureCard}>
               <div style={styles.featureIconBox}>
                 <Code2 size={22} color="#38bdf8" />
@@ -2199,7 +2350,7 @@ export default function App() {
                 Architecture des Endpoints API &amp; En-tête ROM2
               </h3>
             </div>
-            <table style={styles.table}>
+            <table className="dct-table" style={styles.table}>
               <thead>
                 <tr>
                   <th style={styles.th}>Endpoint / Champ</th>
@@ -2386,7 +2537,7 @@ const styles = {
     maxWidth: "none",
     boxSizing: "border-box",
     margin: 0,
-    padding: "clamp(24px, 3.2vw, 52px) clamp(18px, 4vw, 64px)",
+    padding: "clamp(20px, 3.2vw, 52px) clamp(14px, 4vw, 64px)",
   },
   sectionTitle: { fontSize: "1.85rem", margin: "0 0 8px 0", color: "#f8fafc" },
   sectionSub: { margin: 0, color: "#94a3b8", fontSize: "1rem" },
@@ -2427,7 +2578,12 @@ const styles = {
     color: "#94a3b8",
     margin: 0,
   },
-  heroButtons: { display: "flex", gap: "14px", marginTop: "6px" },
+  heroButtons: {
+    display: "flex",
+    gap: "14px",
+    marginTop: "6px",
+    flexWrap: "wrap",
+  },
   primaryBtn: {
     display: "inline-flex",
     alignItems: "center",
