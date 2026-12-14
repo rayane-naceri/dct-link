@@ -218,7 +218,7 @@ def studio_compress():
                 "status": "SUCCESS",
                 "media_type": "image",
                 "rom_filename": rom_filename,
-                "download_url": f"http://localhost:8000/api/download-rom/{rom_filename}",
+                "download_url": f"https://dct-link-api.onrender.com///api/download-rom/{rom_filename}",
                 "original_b64": (
                     f"data:image/{ext.lstrip('.')};base64,"
                     f"{file_to_base64(saved_input_path)}"
@@ -249,7 +249,7 @@ def studio_compress():
                 "media_type": "video",
                 "rom_filename": rom_filename,
                 "download_url": f"http://localhost:8000/api/download-rom/{rom_filename}",
-                "original_video_url": f"http://localhost:8000/api/media/original/{filename}",
+                "original_video_url": f"http:///api/media/original/{filename}",
                 "compressed_video_url": f"http://localhost:8000/api/media/temp/{preview_mp4}",
                 **sizes,
                 "metrics": {
