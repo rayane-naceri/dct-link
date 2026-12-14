@@ -28,7 +28,7 @@ import {
   Grid,
 } from "lucide-react";
 
-const API_BASE = "http://localhost:8000";
+const API_BASE = "https://dct-link-api.onrender.com";
 const apiUrl = (url) =>
   url?.startsWith("http") ? url : `${API_BASE}${url || ""}`;
 
