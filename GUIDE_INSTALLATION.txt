@@ -1,0 +1,24 @@
+﻿=== GUIDE D'INSTALLATION ET DE LANCEMENT - DCT LINK ===
+Realise par : Naceri Rayane & Nekrouf Oumaria
+
+1. Prerequis sur le PC :
+   - Installer Python (cocher "Add Python to PATH")
+   - Installer Node.js (version LTS)
+
+2. Installation des bibliotheques (une seule fois) :
+   Ouvrir le terminal dans le dossier DCT_LINK_Project et executer :
+   pip install flask flask-cors opencv-python numpy scikit-image imageio-ffmpeg
+   cd frontend
+   npm install
+   cd ..
+
+3. Lancement du projet :
+   - Double-cliquer sur le fichier : start_dct_link.bat
+   - Ou lancer dans 3 terminaux :
+     Terminal 1 : python receiver_node.py
+     Terminal 2 : python api_bridge.py
+     Terminal 3 : cd frontend && npm run dev
+
+4. Mode 2 PC (Wi-Fi / Hotspot) :
+   - Sur le PC Recepteur : lancer receiver_node.py et taper "ipconfig" dans cmd pour lire l'adresse IPv4.
+   - Sur le PC Emetteur : aller dans l'onglet "07. Network TCP", entrer l'adresse IPv4 du PC 2 et envoyer le fichier.
