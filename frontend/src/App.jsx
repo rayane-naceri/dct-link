@@ -32,6 +32,22 @@ const API_BASE = "https://dct-link-api.onrender.com";
 const apiUrl = (url) =>
   url?.startsWith("http") ? url : `${API_BASE}${url || ""}`;
 
+const fetchWithRetry = async (url, options, retries = 4, delay = 3000) => {
+  let lastError;
+  for (let i = 0; i < retries; i++) {
+    try {
+      const res = await fetch(url, options);
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (i < retries - 1) {
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    }
+  }
+  throw lastError;
+};
+
 const BLOCK_PRESETS = {
   gradient: {
     name: "Dégradé Doux",
@@ -266,7 +282,7 @@ export default function App() {
     formData.append("quality", studioQuality);
 
     try {
-      const res = await fetch(`${API_BASE}/api/studio-compress`, {
+      const res = await fetchWithRetry(`${API_BASE}/api/studio-compress`, {
         method: "POST",
         body: formData,
       });
@@ -277,7 +293,7 @@ export default function App() {
     } catch (err) {
       setStudioError(
         err.message === "Failed to fetch"
-          ? "Erreur réseau : le serveur Render peut être en veille (patientez 30-60s) ou vérifiez votre connexion."
+          ? "Le serveur Render était en veille. Nouvelle tentative automatique en cours... Réessayez dans quelques secondes."
           : err.message,
       );
     } finally {
