@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import {
   Home as HomeIcon,
   Sliders,
@@ -32,7 +32,7 @@ const API_BASE = "https://dct-link-api.onrender.com";
 const apiUrl = (url) =>
   url?.startsWith("http") ? url : `${API_BASE}${url || ""}`;
 
-const fetchWithRetry = async (url, options, retries = 4, delay = 3000) => {
+const fetchWithRetry = async (url, options, retries = 8, delay = 5000) => {
   let lastError;
   for (let i = 0; i < retries; i++) {
     try {
@@ -176,6 +176,16 @@ export default function App() {
   const [activeTab, setActiveTab] = useState("home");
   const [videoMissing, setVideoMissing] = useState(false);
 
+  // Pre-warm: réveille le backend Render dès l'ouverture de la page
+  useEffect(() => {
+    const warmup = async () => {
+      try {
+        await fetch(`${API_BASE}/api/download-rom/warmup`, { method: "GET" });
+      } catch (_) {}
+    };
+    warmup();
+  }, []);
+
   const [studioFile, setStudioFile] = useState(null);
   const [studioQuality, setStudioQuality] = useState(80);
   const [studioLoading, setStudioLoading] = useState(false);
@@ -293,7 +303,7 @@ export default function App() {
     } catch (err) {
       setStudioError(
         err.message === "Failed to fetch"
-          ? "Le serveur Render était en veille. Nouvelle tentative automatique en cours... Réessayez dans quelques secondes."
+          ? "Le serveur Render est en cours de réveil (peut prendre 60-90s). Veuillez patienter et réessayer dans une minute."
           : err.message,
       );
     } finally {
@@ -646,7 +656,7 @@ export default function App() {
               </div>
               <div style={styles.authorsBox}>
                 Préparé par <strong>Naceri Rayane</strong> &{" "}
-                <strong>Nekrouf ElOumria</strong> — Faculté M.I.T | Spécialité :
+                <strong>Nekrouf Oumaria</strong> — Faculté M.I.T | Spécialité :
                 Télécommunications Avancées
               </div>
             </div>
