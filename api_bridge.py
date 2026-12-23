@@ -1,13 +1,10 @@
 ﻿import os
-import socket
-import struct
 import json
 import base64
 import traceback
 import mimetypes
 import time
 
-import cv2
 from werkzeug.utils import secure_filename
 from flask import Flask, request, jsonify, send_file
 from flask_cors import CORS
@@ -120,7 +117,7 @@ def studio_compress():
         if "file" not in request.files:
             return jsonify({"error": "Veuillez sélectionner un fichier"}), 400
 
-        quality = max(1, min(100, int(request.form.get("quality", 75))))
+        quality = max(1, min(100, int(request.form.get("quality", 80))))
         filename, saved_input_path = save_uploaded_file(request.files["file"])
 
         base_name, ext = os.path.splitext(filename)
